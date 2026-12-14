@@ -14,7 +14,7 @@ import CoursePreviewModal from "@/app/components/course/CoursePreviewModal";
 
 const currentUser = DUMMY_USER as unknown as { _id: string } | null;
 
-export default function CourseDetailPage() {
+const page = () => {
   const { id } = useParams<{ id: string }>();
   const router = useRouter();
 
@@ -36,7 +36,6 @@ export default function CourseDetailPage() {
     setLoading(false);
   }, [id]);
 
-  // Close the preview modal with Escape
   useEffect(() => {
     if (!previewVideo) return;
     const onKey = (e: KeyboardEvent) => {
@@ -63,7 +62,6 @@ export default function CourseDetailPage() {
 
     setEnrolling(true);
     try {
-      // Replace with your real enroll API call
       await new Promise((resolve) => setTimeout(resolve, 1000));
       setJustEnrolled(true);
       router.push(`/learn/${id}`);
@@ -183,3 +181,5 @@ export default function CourseDetailPage() {
     </main>
   );
 }
+
+export default page;

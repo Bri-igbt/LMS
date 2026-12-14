@@ -17,4 +17,13 @@ export interface InstructorCourseData {
   enrolledStudents?: string[];
   createdAt?: string;
   lectures?: LectureData[];
+};
+
+export interface FormState {
+  title: string;
+  description: string;
+  category: string;
+  level: "Beginner" | "Intermediate" | "Advanced";
+  price: string;
+  thumbnail: string;
 }

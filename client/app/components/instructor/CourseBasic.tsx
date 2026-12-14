@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import type { FormState } from "@/app/(app)/instructor/editor/page";
+import type { FormState } from "@/app/types/course"; 
 
 interface FieldProps {
   label: string;
@@ -54,7 +54,49 @@ const CourseBasics = ({ form, onChange }: CourseBasicsProps) => {
         />
       </Field>
 
-      <div className=""></div>
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+        <Field label="Course Category" htmlFor="course-category">
+          <input
+            type="text"
+            id="course-category"
+            required
+            value={form.category}
+            onChange={(e) => onChange("category", e.target.value)}
+            placeholder="e.g. Design, Mobile Development, AI"
+            className="field-input-sm"
+          />
+        </Field>
+
+        <Field label="Level" htmlFor="Level">
+          <select
+            value={form.level}
+            onChange={(e) =>
+              onChange("level", e.target.value as FormState["level"])
+            }
+            className="field-select"
+          >
+            <option value="Beginner">Beginner</option>
+            <option value="Intermediate">Intermediate</option>
+            <option value="Advanced">Advanced</option>
+          </select>
+        </Field>
+
+        <Field
+          label="Price (NGN)"
+          hint="Set to 0 to offer for free"
+          htmlFor="Price"
+        >
+          <input
+            type="number"
+            min={0}
+            step={0.01}
+            value={form.price}
+            onChange={(e) => onChange("price", e.target.value)}
+            placeholder="0 for Free"
+            className="field-select"
+          />
+        </Field>
+      </div>
     </div>
   );
 };
