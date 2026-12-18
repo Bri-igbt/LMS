@@ -85,7 +85,6 @@ export const register = async (req: Request, res: Response): Promise<void> => {
 
     sendTokenResponse(user, 201, res);
   } catch (error: unknown) {
-    // Two simultaneous signups can both pass the check above
     if ((error as { code?: number }).code === 11000) {
       res.status(409).json({ message: "Email already in use" });
       return;
