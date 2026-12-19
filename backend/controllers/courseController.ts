@@ -1,60 +1,142 @@
 import { Response } from "express";
+import mongoose, { QueryFilter } from "mongoose";
 import { AuthRequest } from "../middleware/auth.js";
-import { Course } from "../models/Course.js";
+import {
+  Course,
+  ICourse,
+  COURSE_LEVELS,
+  CourseLevel,
+} from "../models/Course.js";
 import { User } from "../models/User.js";
 import { Progress } from "../models/Progress.js";
 
-// TO GET ALL COURSES
+const escapeRegex = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const serverError = (res: Response, error: unknown, label: string) => {
+  console.error(`${label}:`, error);
+  res.status(500).json({ success: false, message: "Something went wrong" });
+};
+
+const notFound = (res: Response, message = "Course not found") =>
+  res.status(404).json({ success: false, message });
+
+const sanitizeLectures = (input: unknown) => {
+  if (!Array.isArray(input)) return [];
+  return input
+    .filter(
+      (l) =>
+        l &&
+        typeof l.title === "string" &&
+        l.title.trim() &&
+        typeof l.videoUrl === "string" &&
+        l.videoUrl
+    )
+    .map((l) => ({
+      ...(l._id && mongoose.isValidObjectId(l._id) ? { _id: l._id } : {}),
+      title: l.title.trim(),
+      videoUrl: l.videoUrl,
+      duration:
+        typeof l.duration === "string"
+          ? l.duration.trim() || undefined
+          : undefined,
+      freePreview: Boolean(l.freePreview),
+    }));
+};
+
+const pickCourseFields = (body: Record<string, unknown>) => {
+  const out: Record<string, unknown> = {};
+
+  if (typeof body.title === "string" && body.title.trim())
+    out.title = body.title.trim();
+  if (typeof body.description === "string" && body.description.trim())
+    out.description = body.description.trim();
+  if (typeof body.category === "string" && body.category.trim())
+    out.category = body.category.trim();
+  if (
+    typeof body.level === "string" &&
+    COURSE_LEVELS.includes(body.level as CourseLevel)
+  )
+    out.level = body.level;
+  if (body.price !== undefined) {
+    const price = Number(body.price);
+    if (!Number.isNaN(price) && price >= 0) out.price = price;
+  }
+  if (typeof body.thumbnail === "string" && body.thumbnail)
+    out.thumbnail = body.thumbnail;
+  if (body.lectures !== undefined)
+    out.lectures = sanitizeLectures(body.lectures);
+
+  return out;
+};
+
+const withVisibleVideos = (
+  course: ICourse & { toObject: () => any },
+  canViewAll: boolean
+) => {
+  const obj = course.toObject();
+  if (!canViewAll) {
+    obj.lectures = obj.lectures.map((l: any) => {
+      if (l.freePreview) return l;
+      const { videoUrl: _hidden, ...rest } = l;
+      return rest;
+    });
+  }
+  return obj;
+};
+
+
+// GET ALL COURSES
 export const getAllCourses = async (
   req: AuthRequest,
   res: Response
 ): Promise<void> => {
   try {
     const { search, category, level } = req.query;
-    const filter: any = {};
+    const filter: QueryFilter<ICourse> = {};
 
-    if (search) {
+    if (typeof search === "string" && search.trim()) {
+      const pattern = escapeRegex(search.trim());
       filter.$or = [
-        { title: { $regex: String(search), $options: "i" } },
-        { description: { $regex: String(search), $options: "i" } },
+        { title: { $regex: pattern, $options: "i" } },
+        { description: { $regex: pattern, $options: "i" } },
+        { instructorName: { $regex: pattern, $options: "i" } },
+        { category: { $regex: pattern, $options: "i" } },
       ];
     }
 
-    if (category && category !== "All") {
-      filter.category === category;
+    if (typeof category === "string" && category !== "All") {
+      filter.category = category;
     }
 
-    if (level && level !== "All") {
-      filter.level === level;
+    if (
+      typeof level === "string" &&
+      COURSE_LEVELS.includes(level as CourseLevel)
+    ) {
+      filter.level = level as CourseLevel;
     }
 
-    const courses = await Course.find(filter).sort({ createdAt: -1 });
+    const courses = await Course.find(filter)
+      .select("-lectures.videoUrl")
+      .sort({ createdAt: -1 });
+
     res.json({
       success: true,
       courses,
     });
-  } catch (error: any) {
-    res.status(500).json({
-      success: false,
-      message: error.message,
-    });
+  } catch (error) {
+    serverError(res, error, "getAllCourses");
   }
 };
 
-// TO GET COURSE BY THE ID'S
+// GET COURSE BY ID
 export const getCourseById = async (
   req: AuthRequest,
   res: Response
 ): Promise<void> => {
   try {
+    if (!mongoose.isValidObjectId(req.params.id)) return void notFound(res);
+
     const course = await Course.findById(req.params.id);
-    if (!course) {
-      res.status(404).json({
-        success: false,
-        message: "Course not found",
-      });
-      return;
-    }
+    if (!course) return void notFound(res);
 
     const userId = req.user?.id;
     const isEnrolled = userId
@@ -63,33 +145,37 @@ export const getCourseById = async (
     const isInstructor = userId
       ? course.instructor.toString() === userId
       : false;
+    const isAdmin = req.user?.role === "admin";
 
     res.json({
       success: true,
-      course,
+      course: withVisibleVideos(course, isEnrolled || isInstructor || isAdmin),
       isEnrolled,
       isInstructor,
     });
-  } catch (error: any) {
-    res.status(500).json({
-      success: false,
-      message: error.message,
-    });
+
+  } catch (error) {
+    serverError(res, error, "getCourseById");
   }
 };
 
-// TO CREATE A COURSE
+// CREATE COURSE
 export const createCourse = async (
   req: AuthRequest,
   res: Response
 ): Promise<void> => {
   try {
-    const { title, description, category, level, price, thumbnail, lectures } =
-      req.body;
-    if (!title || !description || !thumbnail) {
+    const fields = pickCourseFields(req.body ?? {});
+
+    if (
+      !fields.title ||
+      !fields.description ||
+      !fields.thumbnail ||
+      !fields.category
+    ) {
       res.status(400).json({
         success: false,
-        message: "Title, Description and Thumbnail are required",
+        message: "Title, description, category and thumbnail are required",
       });
       return;
     }
@@ -103,46 +189,42 @@ export const createCourse = async (
       return;
     }
 
+    if (user.role !== "instructor" && user.role !== "admin") {
+      res.status(403).json({
+        success: false,
+        message: "Instructor account required",
+      });
+      return;
+    }
+
     const course = await Course.create({
-      title,
-      description,
-      category: category || "Development",
-      level: level || "Beginner",
-      price: Number(price) || 0,
-      thumbnail,
+      ...fields,
       instructor: user._id,
       instructorName: user.name,
-      lectures: lectures || [],
       enrolledStudents: [],
     });
 
     res.status(201).json({
       success: true,
-      message: "Course Created Sucessfully",
+      message: "Course created successfully",
       course,
     });
-  } catch (error: any) {
-    res.status(500).json({
-      success: false,
-      message: error.message,
-    });
+
+  } catch (error) {
+    serverError(res, error, "createCourse");
   }
 };
 
-// TO UPDATE A COURSE
+// UPDATE COURSE
 export const updateCourse = async (
   req: AuthRequest,
   res: Response
 ): Promise<void> => {
   try {
+    if (!mongoose.isValidObjectId(req.params.id)) return void notFound(res);
+
     const course = await Course.findById(req.params.id);
-    if (!course) {
-      res.status(404).json({
-        success: false,
-        message: "Course not found",
-      });
-      return;
-    }
+    if (!course) return void notFound(res);
 
     if (
       course.instructor.toString() !== req.user?.id &&
@@ -155,35 +237,28 @@ export const updateCourse = async (
       return;
     }
 
-    Object.assign(course, req.body);
+    course.set(pickCourseFields(req.body ?? {}));
     await course.save();
 
     res.json({
       success: true,
       course,
     });
-  } catch (error: any) {
-    res.status(500).json({
-      success: false,
-      message: error.message || "Failed to update course",
-    });
+  } catch (error) {
+    serverError(res, error, "updateCourse");
   }
 };
 
-// TO DELETE A COURSE
+// DELETE COURSE
 export const deleteCourse = async (
   req: AuthRequest,
   res: Response
 ): Promise<void> => {
   try {
+    if (!mongoose.isValidObjectId(req.params.id)) return void notFound(res);
+
     const course = await Course.findById(req.params.id);
-    if (!course) {
-      res.status(404).json({
-        success: false,
-        message: "Course not found",
-      });
-      return;
-    }
+    if (!course) return void notFound(res);
 
     if (
       course.instructor.toString() !== req.user?.id &&
@@ -196,77 +271,140 @@ export const deleteCourse = async (
       return;
     }
 
-    await Course.findByIdAndDelete(req.params.id);
-    await Progress.deleteMany({ course: req.params.id });
+    await Course.findByIdAndDelete(course._id);
+    await Progress.deleteMany({ course: course._id });
 
     res.json({
       success: true,
       message: "Course deleted successfully",
     });
-  } catch (error: any) {
-    res.status(500).json({
-      success: false,
-      message: error.message || "Failed to delete course",
-    });
+  } catch (error) {
+    serverError(res, error, "deleteCourse");
   }
 };
 
-// TO ENROLL ON A COURSE
+// ENROLL
 export const enrollCourse = async (
   req: AuthRequest,
   res: Response
 ): Promise<void> => {
   try {
-    const course = await Course.findById(req.params.id);
-    if (!course) {
-      res.status(404).json({
+    const userId = req.user?.id;
+    if (!userId) {
+      res.status(401).json({
         success: false,
-        message: "Course not found",
+        message: "Not authenticated",
       });
       return;
-    };
+    }
 
-    const userId = req.user?.id;
-    const alreadyEnrolled = course.enrolledStudents.some((id) => id.toString() === userId);
+    if (!mongoose.isValidObjectId(req.params.id)) return void notFound(res);
 
-    if(!alreadyEnrolled){
-      course.enrolledStudents.push(userId as any);
-      await course.save();
+    const course = await Course.findById(req.params.id).select("_id price");
+    if (!course) return void notFound(res);
 
-      await Progress.findOneAndUpdate({ user: userId, course: course._id},
-      {$setOnInsert: {completedLectures: [], isCompleted: false}}, {upsert: true})
-    };
+    // TODO: if course.price > 0, verify payment here before enrolling.
+
+    await Course.updateOne(
+      { _id: course._id },
+      { $addToSet: { enrolledStudents: userId } }
+    );
+
+    await Progress.findOneAndUpdate(
+      { user: userId, course: course._id },
+      { $setOnInsert: { completedLectures: [], isCompleted: false } },
+      { upsert: true }
+    );
 
     res.json({
       success: true,
-      message: "Enrolled Successfully"
-    })
-
-  } catch (error: any) {
-    res.status(500).json({
-      success: false,
-      message: error.message,
+      message: "Enrolled successfully",
     });
+  } catch (error) {
+    serverError(res, error, "enrollCourse");
   }
 };
 
-// TO GET MY ENROLLED COURSES
+// MY ENROLLED COURSES
 export const getMyEnrollCourses = async (
   req: AuthRequest,
   res: Response
 ): Promise<void> => {
   try {
-    
+    const userId = req.user?.id;
+    if (!userId) {
+      res.status(401).json({
+        success: false,
+        message: "Not authenticated",
+      });
+      return;
+    }
 
-  } catch (error: any) {
-    res.status(500).json({
-      success: false,
-      message: error.message,
+    const courses = await Course.find({ enrolledStudents: userId }).sort({
+      updatedAt: -1,
     });
+
+    const progressList = await Progress.find({
+      user: userId,
+      course: { $in: courses.map((c) => c._id) },
+    });
+    const progressMap = new Map(
+      progressList.map((p) => [p.course.toString(), p])
+    );
+
+    const results = courses.map((course) => {
+      const progress = progressMap.get(course._id.toString());
+
+      const lectureIds = new Set(course.lectures.map((l) => String(l._id)));
+      const completedCount =
+        progress?.completedLectures.filter((id) => lectureIds.has(id)).length ??
+        0;
+      const total = lectureIds.size;
+
+      const percentage =
+        total > 0 ? Math.round((completedCount / total) * 100) : 0;
+      const isCompleted = total > 0 && completedCount >= total;
+
+      return {
+        ...course.toObject(),
+        progressPercentage: percentage,
+        completedLecturesCount: completedCount,
+        isCompleted,
+      };
+    });
+
+    res.json({
+      success: true,
+      courses: results,
+    });
+  } catch (error) {
+    serverError(res, error, "getMyEnrollCourses");
   }
 };
 
+// INSTRUCTOR'S COURSES
 export const getInstructorCourses = async (
   req: AuthRequest,
   res: Response
-): Promise<void> => {};
+): Promise<void> => {
+  try {
+    const userId = req.user?.id;
+    if (!userId) {
+      res.status(401).json({
+        success: false,
+        message: "Not authenticated",
+      });
+      return;
+    }
+
+    const courses = await Course.find({ instructor: userId }).sort({
+      createdAt: -1,
+    });
+    res.json({
+      success: true,
+      courses,
+    });
+  } catch (error) {
+    serverError(res, error, "getInstructorCourses");
+  }
+};
